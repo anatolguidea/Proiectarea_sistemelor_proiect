@@ -1,0 +1,24 @@
+@startuml
+!pragma layout smetana
+skinparam classAttributeIconSize 0
+hide empty members
+title Prototype · Instantaneul de planificare
+class Planning {
+  ~process(work)
+  {static} ~solverInput(snapshot, matrix) : ObjectNode
+}
+abstract class JsonNode {
+  {abstract} +deepCopy()
+}
+class ObjectNode {
+  +deepCopy() : ObjectNode
+  +remove(fields)
+  +setAll(matrix)
+}
+class Roads {
+  ~solve(problem) : JsonNode
+}
+ObjectNode --|> JsonNode
+Planning ..> ObjectNode : copiază instantaneul
+Planning --> Roads : trimite copia
+@enduml

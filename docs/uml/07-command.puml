@@ -1,0 +1,40 @@
+@startuml
+!pragma layout smetana
+skinparam classAttributeIconSize 0
+hide empty members
+title Command · Execuție din coada persistentă
+class Jobs <<invocator>> {
+  ~create(...)
+  ~schedule()
+  -execute(command, work)
+}
+enum "Jobs.Command" as Command {
+  IMPORT
+  PLAN
+  CRM_SYNC
+  CRM_WRITE
+  ~execute(jobs, work)
+}
+class "Jobs.Work" as Work <<record>> {
+  kind : String
+  payload : JsonNode
+  attempt : int
+  generation : long
+}
+class Planning {
+  ~process(work)
+}
+class Imports {
+  ~process(work)
+}
+class Crm {
+  ~process(work)
+  ~write(work)
+}
+Jobs ..> Work : reconstruiește
+Jobs ..> Command : invocă
+Command ..> Work : primește datele
+Command ..> Planning : PLAN
+Command ..> Imports : IMPORT
+Command ..> Crm : CRM_SYNC și CRM_WRITE
+@enduml

@@ -1,0 +1,21 @@
+@startuml
+!pragma layout smetana
+skinparam classAttributeIconSize 0
+hide empty members
+title Builder · Configurarea formatului CSV
+class FileImport {
+  -csv(bytes, separator)
+}
+class "CSVFormat.Builder" as Builder {
+  +setDelimiter(char) : Builder
+  +get() : CSVFormat
+}
+class CSVFormat {
+  +builder() : Builder
+  +parse(Reader) : CSVParser
+}
+class CSVParser
+FileImport ..> Builder : configurează separatorul
+Builder ..> CSVFormat : produce formatul
+CSVFormat ..> CSVParser : deschide parserul
+@enduml

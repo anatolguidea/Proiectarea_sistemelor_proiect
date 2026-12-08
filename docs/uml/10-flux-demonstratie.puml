@@ -1,0 +1,37 @@
+@startuml
+title Planificare, publicare și execuție offline
+actor Dispecer
+participant PlanningApi
+participant Planning
+participant Jobs
+participant Roads
+database PostgreSQL as DB
+actor Curier
+participant "PWA / IndexedDB" as PWA
+participant Execution
+
+Dispecer -> PlanningApi : POST planning-jobs
+PlanningApi -> Planning : create(...)
+Planning -> Jobs : create(PLAN, payload)
+Jobs -> DB : persistă comanda
+PlanningApi --> Dispecer : HTTP 202 și URL de stare
+
+Jobs -> DB : revendică jobul PLAN
+Jobs -> Planning : Command.PLAN → process(work)
+Planning -> Roads : planMatrix(...) și solve(...)
+Planning -> DB : persistă propunerea
+Dispecer -> PlanningApi : GET stare, apoi POST publicare
+PlanningApi -> Planning : publish(...)
+Planning -> DB : salvează rutele publicate
+
+Curier -> PWA : deschide ruta online
+PWA -> Execution : GET driver/routes
+Execution -> DB : citește ruta publicată
+Execution --> PWA : ruta salvată în IndexedDB
+Curier -> PWA : pornește serviciul offline
+PWA -> PWA : persistă evenimentul local
+PWA -> PWA : eveniment online, flush(...)
+PWA -> Execution : POST driver/event-batches
+Execution -> DB : persistă evenimentul
+Execution --> PWA : ACCEPTED
+@enduml

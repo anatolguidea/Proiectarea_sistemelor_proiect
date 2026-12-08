@@ -1,0 +1,19 @@
+@startuml
+!pragma layout smetana
+skinparam classAttributeIconSize 0
+hide empty members
+title Proxy · Cache-ul interfeței
+class "Client PWA" as Client
+class "ServiceWorkerGlobalScope / sw.js" as Worker <<proxy de cache>> {
+  fetch listener
+  FetchEvent.respondWith(...)
+}
+interface Cache {
+  +match(request)
+  +put(request, response)
+}
+class "Server web" as Origin <<origine HTTP>>
+Client ..> Worker : GET eligibil
+Worker ..> Cache : shell și resurse statice
+Worker ..> Origin : fetch(...)
+@enduml

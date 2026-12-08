@@ -1,0 +1,25 @@
+@startuml
+!pragma layout smetana
+skinparam classAttributeIconSize 0
+hide empty members
+title Observer · Conectivitatea curierului
+class Window <<subiect DOM>> {
+  +addEventListener(...)
+  +removeEventListener(...)
+}
+class "on / off" as Callbacks <<callbackuri>> {
+  on()
+  off()
+}
+class Courier <<componentă React>> {
+  useEffect(...)
+  reload()
+}
+class "offline.ts" as Offline <<modul>> {
+  flush(profile)
+}
+Courier ..> Window : se abonează
+Window ..> Callbacks : notifică online / offline
+Callbacks ..> Courier : actualizează / reîncarcă
+Courier ..> Offline : sincronizează
+@enduml

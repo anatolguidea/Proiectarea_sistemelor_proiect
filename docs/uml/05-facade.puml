@@ -1,0 +1,23 @@
+@startuml
+!pragma layout smetana
+skinparam classAttributeIconSize 0
+hide empty members
+title Facade · Matrice, traseu și solver
+class Planning {
+  ~process(work)
+}
+class Roads <<fațadă>> {
+  ~planMatrix(...) : PlanMatrix
+  ~geometry(...) : JsonNode
+  ~solve(problem) : JsonNode
+}
+class "Roads.DemoGraph" as DemoGraph
+class Db
+class OSRM <<serviciu HTTP>>
+class Optimizer <<serviciu HTTP>>
+Planning --> Roads
+Roads ..> DemoGraph : demo
+Roads ..> Db : cache matrice
+Roads ..> OSRM : matrice și geometrie
+Roads ..> Optimizer : optimizare
+@enduml

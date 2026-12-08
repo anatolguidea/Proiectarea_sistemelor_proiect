@@ -1,0 +1,20 @@
+@startuml
+!pragma layout smetana
+skinparam classAttributeIconSize 0
+hide empty members
+title Adapter · Intrări CSV și XLSX
+interface MultipartFile <<CSV / XLSX>>
+class "FileImport.Row" as Row
+class FileImport {
+  -open(...)
+  -normalize(row, mapping, explicit) : ObjectNode
+  ~preview(...)
+  ~commit(...)
+}
+class Imports {
+  ~queue(tenant, connection, key, items, ...)
+}
+FileImport ..> MultipartFile : citește
+FileImport ..> Row : adaptează la JSON canonic
+FileImport --> Imports : predă lotul
+@enduml

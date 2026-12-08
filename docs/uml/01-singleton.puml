@@ -1,0 +1,25 @@
+@startuml
+!pragma layout smetana
+skinparam classAttributeIconSize 0
+hide empty members
+title Singleton · Instanța de rutare
+class ApplicationContext <<Spring>> {
+  +getBean(type)
+}
+class Roads <<singleton per context>> {
+  -http : HttpClient
+}
+class Planning {
+  -roads : Roads
+}
+class Operations {
+  -roads : Roads
+}
+class OpsMetrics {
+  -roads : Roads
+}
+ApplicationContext ..> Roads : creează o instanță
+Planning --> "1" Roads : injectat
+Operations --> "1" Roads : injectat
+OpsMetrics --> "1" Roads : injectat
+@enduml

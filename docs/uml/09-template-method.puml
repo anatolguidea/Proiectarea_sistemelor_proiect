@@ -1,0 +1,18 @@
+@startuml
+!pragma layout smetana
+skinparam classAttributeIconSize 0
+hide empty members
+title Template Method · Filtrarea cererilor
+abstract class OncePerRequestFilter {
+  +doFilter(...)
+  {abstract} #doFilterInternal(...)
+}
+class RequestPolicy {
+  #doFilterInternal(...)
+}
+interface FilterChain {
+  +doFilter(...)
+}
+RequestPolicy --|> OncePerRequestFilter
+RequestPolicy ..> FilterChain : continuă cererea acceptată
+@enduml

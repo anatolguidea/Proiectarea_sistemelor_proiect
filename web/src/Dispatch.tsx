@@ -68,7 +68,8 @@ export function Dispatch({query,profile,revision,refresh,onRevise}:{query:string
     </div>
     <Failure error={(!offline&&snapshot.error)||(!pending&&error)}/>
     {snapshot.data?.items.map(route=><article className="panel" key={route.id}>
-        <SectionTitle title={route.vehicle_name+' · '+route.plate} subtitle={route.driver_name+' · v'+route.version+
+        <SectionTitle title={route.vehicle_name+' · '+route.plate} subtitle={route.driver_name+' · v'+route.version+(route.round_label?' · '+route.round_label:'')+
+          (route.round_start&&route.round_end?' · '+route.round_start.slice(0,5)+'–'+route.round_end.slice(0,5):'')+
           (route.timezone&&route.timezone!==profile.timezone?' · '+route.timezone:'')}>
           <Badge value={route.state}/>
         </SectionTitle>
@@ -88,6 +89,7 @@ export function Dispatch({query,profile,revision,refresh,onRevise}:{query:string
           </>:l('În așteptarea primului eveniment de la curier','Ожидается первое событие от курьера')}
         </p>
         {route.cargo&&<RouteCargo cargo={route.cargo}/>}
+        {route.loaded_at&&<ProofButton loadingRoute={route.id} manage={profile.role==='OWNER'&&canChange}/>}
         <div className="table-scroll"><table className="dispatch-stops" role="table"><thead role="rowgroup"><tr role="row">
           <th scope="col" role="columnheader">{l('Oprire','Остановка')}</th><th scope="col" role="columnheader">{l('Oră estimată','Плановое время')}</th>
           <th scope="col" role="columnheader">{l('Destinație','Адрес')}</th><th scope="col" role="columnheader">{l('Stare','Статус')}</th>
@@ -100,7 +102,7 @@ export function Dispatch({query,profile,revision,refresh,onRevise}:{query:string
               {stop.attempt_reason&&<em>{stop.attempt_reason}</em>}
             </td>
             <td role="cell" className="dispatch-stop-status">
-              <Badge value={stop.attempt_outcome||(stop.active===false?'STOP_INACTIVE':stop.eligibility_state)}/>
+              <Badge value={stop.attempt_outcome||(stop.active===false?'STOP_INACTIVE':(stop.stage||stop.eligibility_state))}/>
               {stop.cargo_status&&stop.cargo_status!=='DELIVERED'&&<small className="cargo-status">{label('CARGO_'+stop.cargo_status,l)}</small>}
             </td>
             <td role="cell" className="dispatch-stop-actions"><div className="row-actions">
@@ -126,7 +128,7 @@ export function Dispatch({query,profile,revision,refresh,onRevise}:{query:string
       {snapshot.data&&!snapshot.data.items.length&&<section className="panel"><Empty>{l('Nu sunt rute publicate în această zi.','На этот день маршрутов нет.')}</Empty></section>}
       {snapshot.data&&<article className="panel"><SectionTitle title={l('Evenimente de reconciliat','События для сверки')}/>
         {snapshot.data.reconciliation.length?<ul className="plain-list">{snapshot.data.reconciliation.map(item=><li key={item.event_id}>
-          <strong>{item.name} · {item.event_type}</strong><span>{label(item.reason,l)} · {displayTime(item.received_at,locale,profile.timezone)}</span>
+          <strong>{item.name} · {label(item.event_type.toLowerCase(),l)}</strong><span>{label(item.reason,l)} · {displayTime(item.received_at,locale,profile.timezone)}</span>
           <div className="row-actions">
           {item.proof_count>0&&<ProofButton reconciliation={item.event_id} manage={profile.role==='OWNER'&&canChange}/>}
           {item.disposition&&<span className="small-label">{label(item.disposition,l)}</span>}

@@ -8,11 +8,29 @@ import org.springframework.stereotype.Component;
 
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 @Component
 final class Jobs {
-    static final List<String> KINDS = List.of("IMPORT", "PLAN", "CRM_SYNC", "CRM_WRITE");
+    enum Command {
+        IMPORT((jobs, work) -> jobs.imports.getObject().process(work)),
+        PLAN((jobs, work) -> jobs.planning.getObject().process(work)),
+        CRM_SYNC((jobs, work) -> jobs.crm.getObject().process(work)),
+        CRM_WRITE((jobs, work) -> jobs.crm.getObject().write(work));
+
+        private final BiConsumer<Jobs, Work> receiver;
+
+        Command(BiConsumer<Jobs, Work> receiver) {
+            this.receiver = receiver;
+        }
+
+        void execute(Jobs jobs, Work work) {
+            receiver.accept(jobs, work);
+        }
+    }
+
+    static final List<String> KINDS = Arrays.stream(Command.values()).map(Command::name).toList();
     enum PlanPhase { MATRIX, SOLVER, VALIDATION }
     record Work(UUID tenant, UUID id, String kind, int attempt, long generation, JsonNode payload) {}
     record Created(UUID id, boolean fresh) {}
@@ -49,7 +67,8 @@ final class Jobs {
     Map<String,Object> status(UUID tenant,UUID id,String kind) {
         var row=db.one("""
             select j.id,j.kind,j.state,j.attempts,j.created_at,j.updated_at,j.result,j.error_code,j.payload_purged_at,
-                   j.plan_phase phase,j.plan_phase_started_at phase_started_at,o.state outbox_state
+                   j.plan_phase phase,j.plan_phase_started_at phase_started_at,
+                   j.plan_queue_ms queue_ms,j.plan_proposal_ms proposal_ms,o.state outbox_state
             from jobs j left join outbox o on j.tenant_id=o.tenant_id and j.kind='CRM_WRITE' and j.dedupe_key=o.id::text
             where j.tenant_id=? and j.id=? and j.kind=?
             """,tenant,id,kind);
@@ -57,6 +76,8 @@ final class Jobs {
         if (!"PLAN".equals(kind)) {
             row.remove("phase");
             row.remove("phase_started_at");
+            row.remove("queue_ms");
+            row.remove("proposal_ms");
         }
         if (row.get("outbox_state")==null) row.remove("outbox_state");
         return row;
@@ -64,17 +85,27 @@ final class Jobs {
 
     @Scheduled(fixedDelay=450)
     void schedule() {
-        for (String kind : KINDS) {
+        for (Command command : Command.values()) {
+            String kind = command.name();
             if (!busy.add(kind)) continue;
             try {
                 Optional<Map<String,Object>> row=db.optional("""
                     with candidate as (
-                      select tenant_id,id from jobs where kind=? and
+                      select tenant_id,id from jobs as pending where kind=? and
                         ((state='QUEUED' and available_at<=now()) or (state='RUNNING' and lease_until<now()))
-                        order by available_at,created_at for update skip locked limit 1
+                        and (kind<>'CRM_SYNC' or not exists (
+                          select 1 from jobs predecessor where predecessor.tenant_id=pending.tenant_id
+                            and predecessor.id=cast(pending.payload->>'after_sync' as uuid)
+                            and predecessor.state in ('QUEUED','RUNNING')
+                        ))
+                        order by available_at,created_at for update of pending skip locked limit 1
                     )
                     update jobs j set state='RUNNING',attempts=attempts+1,claim_generation=claim_generation+1,
                       updated_at=now(),lease_until=now()+interval '90 seconds',error_code=null,
+                      plan_queue_ms=case when j.kind='PLAN' and j.state='QUEUED'
+                        and (j.attempts=0 or j.plan_queue_ms is not null) then coalesce(j.plan_queue_ms,0)
+                          + greatest(0,trunc(extract(epoch from (statement_timestamp()-j.updated_at))*1000)::bigint)
+                        else j.plan_queue_ms end,
                       plan_phase=case when j.kind='PLAN' then 'PREPARING' end,
                       plan_phase_started_at=case when j.kind='PLAN' then now() end
                     from candidate c
@@ -89,7 +120,7 @@ final class Jobs {
                 var work=new Work((UUID)r.get("tenant_id"),(UUID)r.get("id"),kind,
                     ((Number)r.get("attempts")).intValue(),((Number)r.get("claim_generation")).longValue(),
                     db.read(r.get("payload")));
-                pool.submit(() -> execute(work));
+                pool.submit(() -> execute(command,work));
             } catch (RuntimeException error) {
                 busy.remove(kind);
                 LOG.warn("Job claim unavailable kind={} error={}",kind,error.getClass().getSimpleName());
@@ -97,16 +128,10 @@ final class Jobs {
         }
     }
 
-    private void execute(Work work) {
+    private void execute(Command command,Work work) {
         try {
             if (work.attempt > 5) throw Problem.bad("RETRY_LIMIT");
-            switch (work.kind) {
-                case "IMPORT" -> imports.getObject().process(work);
-                case "PLAN" -> planning.getObject().process(work);
-                case "CRM_SYNC" -> crm.getObject().process(work);
-                case "CRM_WRITE" -> crm.getObject().write(work);
-                default -> throw new IllegalStateException("UNKNOWN_JOB");
-            }
+            command.execute(this,work);
         } catch (RuntimeException error) {
             String code=error instanceof Problem ? error.getMessage() : "WORKER_ERROR";
             if ("CLAIM_LOST".equals(code)) return;
@@ -131,6 +156,15 @@ final class Jobs {
             update jobs set lease_until=now()+interval '90 seconds'
             where tenant_id=? and id=? and claim_generation=? and state='RUNNING' and lease_until>now()
             """,work.tenant,work.id,work.generation)==1;
+    }
+
+    void continueCrmScan(Work work) {
+        // The next claim reads the committed checkpoint. A planned pause does not use a retry attempt.
+        db.run("""
+            update jobs set state='QUEUED',available_at=clock_timestamp(),updated_at=clock_timestamp(),lease_until=null,attempts=attempts-1
+            where tenant_id=? and id=? and kind='CRM_SYNC' and claim_generation=? and state='RUNNING'
+              and lease_until>clock_timestamp()
+            """,work.tenant(),work.id(),work.generation());
     }
 
     boolean planPhase(Work work,PlanPhase phase) {
@@ -160,7 +194,9 @@ final class Jobs {
 
     void complete(Work work,Object result) {
         db.run("""
-            update jobs set state='DONE',result=cast(? as jsonb),payload='{}',lease_until=null,updated_at=now()
+            update jobs set state='DONE',result=cast(? as jsonb),payload='{}',lease_until=null,updated_at=now(),
+              plan_proposal_ms=case when kind='PLAN' then
+                greatest(0,trunc(extract(epoch from (statement_timestamp()-created_at))*1000)::bigint) end
              where tenant_id=? and id=? and claim_generation=? and state='RUNNING'
             """,db.write(result),work.tenant,work.id,work.generation);
     }
