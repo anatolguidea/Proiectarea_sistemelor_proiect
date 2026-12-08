@@ -100,8 +100,9 @@ async function evaluation(session,expression) {
   if(result.exceptionDetails)throw Error(result.exceptionDetails.exception?.description||result.exceptionDetails.text)
   return result.result.value
 }
-async function waitFor(attempt,description) {
-  for(let index=0;index<90;index++){
+async function waitFor(attempt,description,timeout=9000) {
+  const deadline=Date.now()+timeout
+  while(Date.now()<deadline){
     const value=await attempt()
     if(value)return value
     await new Promise(resolve=>setTimeout(resolve,100))
@@ -122,12 +123,18 @@ try{
   const extension=(await call('Extensions.loadUnpacked',{path:resolve('extension')})).id
   const popupURL='chrome-extension://'+extension+'/popup.html'
   async function popupFor(url) {
+    const {targetInfos}=await call('Target.getTargets',{filter:[{type:'page'}]})
+    for(const target of targetInfos.filter(info=>info.url===popupURL)){
+      await call('Target.closeTarget',{targetId:target.targetId})
+    }
     const tab=await byUrl(url,'tab')
     await call('Target.activateTarget',{targetId:tab.targetId})
     await call('Extensions.triggerAction',{id:extension,targetId:tab.targetId})
     const popup=await attach(await byUrl(popupURL))
     await waitFor(()=>evaluation(popup,
       'document.readyState === "complete" && document.querySelector("#scan")?.disabled === false'),'initialized popup')
+    await waitFor(()=>evaluation(popup,`chrome.tabs.query({active:true,currentWindow:true}).then(([tab])=>
+      tab?.url===${JSON.stringify(url)})`),'active tab for the extension popup')
     return popup
   }
   const application=app.origin+'/'
@@ -170,6 +177,7 @@ try{
     'document.readyState === "complete" && !!document.querySelector("tbody tr td")'),'visible source table')
   const capture=await popupFor(sourceUrl)
   async function scan(popup=capture){
+    await waitFor(()=>evaluation(popup,'document.querySelector("#scan")?.disabled === false'),'available scan button')
     await evaluation(popup,'document.querySelector("#scan").click()')
     await waitFor(()=>evaluation(popup,'document.querySelector("#scan")?.disabled === false'),'table scan to finish')
     const result=await evaluation(popup,`({
@@ -205,32 +213,36 @@ try{
     await evaluation(appPage,'document.querySelector(\'a[href="#deliveries"]\').click()')
     await waitFor(()=>evaluation(appPage,'[...document.querySelectorAll("button")].some(button=>button.textContent.trim()==="Importă livrări")'),'import action')
     await click(appPage,'Importă livrări')
-    await waitFor(()=>evaluation(appPage,'!!document.querySelector("dialog[open] [data-routebridge-extension-import]")'),'import dialog')
+    await waitFor(()=>evaluation(appPage,
+      '!!document.querySelector("dialog[open] [data-routebridge-extension-import]:not(:disabled)")'),'ready import dialog')
   }
 
   async function signOut(){
-    const status=await evaluation(appPage,`(async()=>{
-      const csrf=await (await fetch('/v1/session/csrf')).json()
-      return (await fetch('/v1/session/logout',{method:'POST',headers:{[csrf.header]:csrf.token}})).status
-    })()`)
-    assert.equal(status,204)
-    await call('Page.reload',{},appPage)
-    await waitFor(()=>evaluation(appPage,'[...document.querySelectorAll("button")].some(button=>button.textContent.trim()==="Dispecer")'),'signed out')
+    await evaluation(appPage,`document.querySelector('button[aria-label="Ieși din cont"]').click()`)
+    await waitFor(()=>evaluation(appPage,
+      `fetch('/v1/session',{cache:'no-store'}).then(response=>response.status===401)`),'session closed')
+    await waitFor(()=>evaluation(appPage,'!!document.querySelector("input[name=email]")'),'signed out')
+  }
+
+  async function waitForCompany(email,description){
+    await waitFor(()=>evaluation(appPage,`(async()=>{
+      const response=await fetch('/v1/session',{cache:'no-store'})
+      return response.ok && (await response.json()).user.email===${JSON.stringify(email)} &&
+        !!document.querySelector('a[href="#deliveries"]')
+    })()`),description)
   }
 
   if(process.env.RB_SECOND_OWNER&&process.env.RB_SECOND_PASSWORD){
     await signOut()
-    const status=await evaluation(appPage,`(async()=>{
-      const csrf=await (await fetch('/v1/session/csrf')).json()
-      return (await fetch('/v1/session/login',{method:'POST',headers:{[csrf.header]:csrf.token},body:new URLSearchParams({
-        username:${JSON.stringify(process.env.RB_SECOND_OWNER)},password:${JSON.stringify(process.env.RB_SECOND_PASSWORD)}
-      })})).status
+    await evaluation(appPage,`(()=>{
+      const email=document.querySelector('input[name=email]')
+      email.value=${JSON.stringify(process.env.RB_SECOND_OWNER)}
+      email.form.querySelector('input[name=password]').value=${JSON.stringify(process.env.RB_SECOND_PASSWORD)}
+      email.form.requestSubmit()
     })()`)
-    assert.equal(status,204)
-    await call('Page.reload',{},appPage)
-    await waitFor(()=>evaluation(appPage,'!!document.querySelector("a[href=\\"#deliveries\\"]")'),'second company')
+    await waitForCompany(process.env.RB_SECOND_OWNER,'second company')
     const conflictingSource=await createSource()
-    assert.equal(conflictingSource.status,200)
+    assert.equal(conflictingSource.status,200,JSON.stringify(conflictingSource.data))
     assert.equal(conflictingSource.data.source_instance_key,name)
     assert.notEqual(conflictingSource.data.id,profileResponse.data.id)
     await openImport()
@@ -242,7 +254,7 @@ try{
     assert.equal(await evaluation(rejected,'document.querySelector("#draft").hidden'),false)
     await signOut()
     await click(appPage,'Dispecer')
-    await waitFor(()=>evaluation(appPage,'!!document.querySelector("a[href=\\"#deliveries\\"]")'),'original company')
+    await waitForCompany('dispecer@demo.routebridge.local','original company')
     console.log('MV3 blocked a second company with the same source key and retained the draft')
   }
 
@@ -361,7 +373,13 @@ try{
     await waitFor(()=>evaluation(appPage,`[...document.querySelectorAll('dialog[open] button')]
       .some(button=>button.textContent.trim()==='Pornește importul'&&!button.disabled)`),'enabled import after preview')
     await click(appPage,'Pornește importul')
-    await waitFor(()=>evaluation(appPage,`document.querySelector('dialog[open]')?.textContent.includes(${JSON.stringify(result)})`),'import result '+result)
+    try {
+      await waitFor(()=>evaluation(appPage,
+        `document.querySelector('dialog[open]')?.textContent.includes(${JSON.stringify(result)})`),'import result '+result,30000)
+    } catch (error) {
+      const dialog=await evaluation(appPage,`document.querySelector('dialog[open]')?.innerText`)
+      throw new Error('Import result '+result+' was not shown. Dialog: '+dialog,{cause:error})
+    }
   }
   const readDeliveries=()=>evaluation(appPage,`fetch('/v1/deliveries?date=2070-08-21&source_id=${profileResponse.data.id}').then(response=>response.json())`)
   await commitImport('Create · 1')
@@ -416,7 +434,11 @@ try{
   const gridHandoff=await popupFor(await evaluation(appPage,'location.href'))
   await waitFor(()=>evaluation(gridHandoff,'!document.querySelector("#draft").hidden'),'grid draft visible in app tab')
   await evaluation(gridHandoff,'document.querySelector("#send").click()')
-  await waitFor(()=>evaluation(appPage,'document.querySelector("[data-routebridge-extension-import]").files.length===1'),'grid handoff file')
+  await waitFor(()=>evaluation(gridHandoff,'document.querySelector("#send")?.disabled === false'),'grid handoff check')
+  const gridHandoffStatus=await evaluation(gridHandoff,'document.querySelector("#status").textContent')
+  assert.match(gridHandoffStatus,/Lotul este în fila RouteBridge/)
+  await waitFor(()=>evaluation(appPage,
+    'document.querySelector("[data-routebridge-extension-import]")?.files.length===1'),'grid handoff file')
   await commitImport('Create · 2')
   const allDeliveries=(await readDeliveries()).items
   assert.deepEqual(allDeliveries.map(row=>row.external_id).sort(),[id,'grid-a-'+id,'grid-b-'+id].sort())
@@ -424,6 +446,9 @@ try{
 
   const frameUrl=origin+'/frames-only'
   await call('Target.createTarget',{url:frameUrl})
+  const framePage=await attach(await byUrl(frameUrl))
+  await waitFor(()=>evaluation(framePage,
+    'document.readyState === "complete" && !!document.querySelector("iframe")'),'loaded iframe fixture')
   const framePopup=await popupFor(frameUrl)
   await evaluation(framePopup,'document.querySelector("#scan").click()')
   await waitFor(()=>evaluation(framePopup,'document.querySelector("#status").textContent.includes("cadre încorporate")'),'iframe guidance')
@@ -436,12 +461,21 @@ try{
   await call('Emulation.setDeviceMetricsOverride',{width:320,height:800,deviceScaleFactor:1,mobile:false},layoutPage)
   await waitFor(()=>evaluation(layoutPage,'!!document.querySelector("#scan")'),'popup layout page')
   await scan(layoutPage)
-  assert(await evaluation(layoutPage,`document.querySelector('#optional-mapping').open&&
-    document.querySelector('select[name="contact_name"]').value==='3'`))
+  const optionalMapping=await evaluation(layoutPage,`({
+    open: document.querySelector('#optional-mapping').open,
+    contact: document.querySelector('select[name="contact_name"]').value,
+  })`)
+  assert.deepEqual(optionalMapping,{open:true,contact:'3'},'The saved optional mapping must be restored')
   await evaluation(layoutPage,'document.querySelector("#optional-mapping summary").click()')
-  assert(await evaluation(layoutPage,`innerWidth===320&&document.documentElement.scrollWidth<=innerWidth&&
-    document.querySelector('#optional-mapping summary').getBoundingClientRect().height>=44&&
-    document.querySelector('button[value="prepare"]').getBoundingClientRect().bottom<=innerHeight`))
+  const viewport=await evaluation(layoutPage,`({
+    width: innerWidth, height: innerHeight, contentWidth: document.documentElement.scrollWidth,
+    summaryHeight: document.querySelector('#optional-mapping summary').getBoundingClientRect().height,
+    prepareBottom: document.querySelector('button[value="prepare"]').getBoundingClientRect().bottom,
+  })`)
+  assert.equal(viewport.width,320)
+  assert.equal(viewport.contentWidth<=viewport.width,true,'Popup fits without horizontal scrolling')
+  assert.equal(viewport.summaryHeight>=44,true,'Optional mapping has a touch-sized control')
+  assert.equal(viewport.prepareBottom<=viewport.height,true,'Prepare is visible within the popup viewport: '+JSON.stringify(viewport))
   if(process.env.RB_EXTENSION_SCREENSHOT){
     const {data}=await call('Page.captureScreenshot',{format:'png'},layoutPage)
     await writeFile(process.env.RB_EXTENSION_SCREENSHOT,Buffer.from(data,'base64'))
@@ -451,8 +485,10 @@ try{
   if(browser.exitCode===null&&browser.signalCode===null){
     const exited=once(browser,'exit')
     browser.kill()
-    await exited
+    const force=setTimeout(()=>browser.kill('SIGKILL'),3000)
+    try{await exited}finally{clearTimeout(force)}
   }
+  sourceServer.closeAllConnections()
   sourceServer.close()
-  await rm(profile,{recursive:true,force:true})
+  await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:150})
 }

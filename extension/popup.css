@@ -33,6 +33,12 @@ button:focus-visible,select:focus-visible,input:focus-visible,summary:focus-visi
 #source-connection { box-sizing:border-box;width:100% }
 #source-connection-hint { color:var(--muted);margin:.35rem 0 .7rem;overflow-wrap:anywhere }
 @media (max-width: 350px) {
+  h1 { margin-bottom:.55rem }
+  #status { margin:.4rem 0 }
+  #mapping > label { margin:.35rem 0 }
   .mapping-fields { grid-template-columns: minmax(0,1fr); }
+  #sample { max-height:7rem;margin:.45rem 0 }
+  #source-connection-hint { margin:.25rem 0 .45rem }
+  #mapping .actions { margin-top:.5rem }
   button, select, input[type=text] { min-height:44px; }
 }
