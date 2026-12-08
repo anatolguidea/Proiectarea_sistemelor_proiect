@@ -126,7 +126,8 @@ try{
     await call('Target.activateTarget',{targetId:tab.targetId})
     await call('Extensions.triggerAction',{id:extension,targetId:tab.targetId})
     const popup=await attach(await byUrl(popupURL))
-    await waitFor(()=>evaluation(popup,'!!document.querySelector("#scan")'),'popup')
+    await waitFor(()=>evaluation(popup,
+      'document.readyState === "complete" && document.querySelector("#scan")?.disabled === false'),'initialized popup')
     return popup
   }
   const application=app.origin+'/'
@@ -165,10 +166,17 @@ try{
   const sourceUrl=origin+'/orders'
   await call('Target.createTarget',{url:sourceUrl})
   const sourcePage=await attach(await byUrl(sourceUrl))
+  await waitFor(()=>evaluation(sourcePage,
+    'document.readyState === "complete" && !!document.querySelector("tbody tr td")'),'visible source table')
   const capture=await popupFor(sourceUrl)
   async function scan(popup=capture){
     await evaluation(popup,'document.querySelector("#scan").click()')
-    await waitFor(()=>evaluation(popup,'!document.querySelector("#mapping").hidden'),'captured source table')
+    await waitFor(()=>evaluation(popup,'document.querySelector("#scan")?.disabled === false'),'table scan to finish')
+    const result=await evaluation(popup,`({
+      mappingVisible: !document.querySelector('#mapping').hidden,
+      status: document.querySelector('#status').textContent,
+    })`)
+    assert.equal(result.mappingVisible,true,'Expected a captured source table. Popup status: '+result.status)
   }
   await scan()
   assert.match(await evaluation(capture,'document.querySelector("#status").textContent'),/Acoperire parțială.*1 rând citit/)
@@ -378,6 +386,8 @@ try{
   const gridUrl=origin+'/grid-orders'
   await call('Target.createTarget',{url:gridUrl})
   const gridPage=await attach(await byUrl(gridUrl))
+  await waitFor(()=>evaluation(gridPage,
+    'document.readyState === "complete" && !!document.querySelector("[role=gridcell]")'),'visible source grid')
   const gridPopup=await popupFor(gridUrl)
   await scan(gridPopup)
   assert.match(await evaluation(gridPopup,'document.querySelector("#status").textContent'),/Acoperire parțială.*2 rânduri citite/)

@@ -340,3 +340,5 @@ form.addEventListener('submit',async event=>{
     for(const button of buttons)button.disabled=false
   }
 })
+
+scan.disabled=false
